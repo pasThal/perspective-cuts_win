@@ -12,6 +12,7 @@ require Apple's signing infrastructure:
 
     actions [search]   List actions from Resources/actions.json
     inspect <file>     Decode a binary .shortcut (or .plist) file as JSON
+    decompile <file>   Convert an unsigned .shortcut back to .perspective
     lint <file>        Basic syntax sanity check for a .perspective file
     summary <file>     Compile-free metadata pass over a .perspective file
 
@@ -100,6 +101,440 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         sys.exit(f"Failed to decode plist: {e}")
     indent = 2 if args.pretty else None
     print(json.dumps(_to_jsonable(plist), indent=indent, ensure_ascii=False, default=str))
+    return 0
+
+
+# ---------- decompile ----------
+
+# AEA (Apple Encrypted Archive) files start with this magic. Signed
+# .shortcut files exported from iOS / Shortcuts.app use this format.
+# Decryption requires Apple's signing infrastructure and is not possible
+# on Windows. We detect the magic and emit a clear error pointing at
+# the one-time Mac unwrap workflow documented in WINDOWS.md.
+_AEA_MAGIC = b"AEA1"
+_BPLIST_MAGIC = b"bplist"
+
+
+def _build_reverse_maps(reg: dict) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """Return (identifier -> friendly name, identifier -> {plist_key: param_name})."""
+    id_to_name: dict[str, str] = {}
+    id_to_keymap: dict[str, dict[str, str]] = {}
+    for name, defn in (reg.get("actions") or {}).items():
+        ident = defn.get("identifier")
+        if not ident:
+            continue
+        id_to_name[ident] = name
+        keymap: dict[str, str] = {}
+        for pname, pdef in (defn.get("parameters") or {}).items():
+            keymap[pdef.get("key", pname)] = pname
+        id_to_keymap[ident] = keymap
+    return id_to_name, id_to_keymap
+
+
+def _escape_string(s: str) -> str:
+    return (
+        s.replace("\\", "\\\\")
+         .replace("\"", "\\\"")
+         .replace("\n", "\\n")
+         .replace("\r", "\\r")
+         .replace("\t", "\\t")
+    )
+
+
+def _name_for_attachment(attach: dict, uuid_to_name: dict[str, str]) -> str:
+    t = attach.get("Type")
+    if t == "ExtensionInput":
+        return "ShortcutInput"
+    if t == "ActionOutput":
+        uuid = attach.get("OutputUUID")
+        if uuid and uuid in uuid_to_name:
+            return uuid_to_name[uuid]
+        return attach.get("OutputName") or "Output"
+    if t == "Variable":
+        return attach.get("VariableName") or "var"
+    return "var"
+
+
+def _render_text_token_string(d: dict, uuid_to_name: dict[str, str]) -> str:
+    value = d.get("Value") or {}
+    s = value.get("string") or ""
+    attachments = value.get("attachmentsByRange") or {}
+    if not attachments:
+        return f"\"{_escape_string(s)}\""
+    items: list[tuple[int, int, str]] = []
+    for rng, attach in attachments.items():
+        trimmed = rng.strip().strip("{}").strip()
+        parts = [p.strip() for p in trimmed.split(",")]
+        if len(parts) != 2:
+            continue
+        try:
+            off = int(parts[0]); ln = int(parts[1])
+        except ValueError:
+            continue
+        items.append((off, ln, _name_for_attachment(attach, uuid_to_name)))
+    items.sort(key=lambda x: x[0])
+    out = ""
+    cursor = 0
+    chars = list(s)
+    for off, ln, nm in items:
+        if off > cursor:
+            out += _escape_string("".join(chars[cursor:min(off, len(chars))]))
+        out += f"\\({nm})"
+        cursor = off + ln
+    if cursor < len(chars):
+        out += _escape_string("".join(chars[cursor:]))
+    return f"\"{out}\""
+
+
+def _render_text_token_attachment(d: dict, uuid_to_name: dict[str, str]) -> str:
+    inner = d.get("Value") or d
+    return f"${_name_for_attachment(inner, uuid_to_name)}"
+
+
+def _render_dict_field_value(d: dict, uuid_to_name: dict[str, str]) -> str:
+    value = d.get("Value") or {}
+    items = value.get("WFDictionaryFieldValueItems") or []
+    parts = []
+    for item in items:
+        k = _render_value(item.get("WFKey"), uuid_to_name)
+        v = _render_value(item.get("WFValue"), uuid_to_name)
+        parts.append(f"{k}: {v}")
+    return "{ " + ", ".join(parts) + " }"
+
+
+def _render_value(v, uuid_to_name: dict[str, str]) -> str:
+    if v is None:
+        return "\"\""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        return str(int(v)) if v.is_integer() else str(v)
+    if isinstance(v, str):
+        return f"\"{_escape_string(v)}\""
+    if isinstance(v, dict):
+        ser = v.get("WFSerializationType")
+        if ser == "WFTextTokenString":
+            return _render_text_token_string(v, uuid_to_name)
+        if ser == "WFTextTokenAttachment":
+            return _render_text_token_attachment(v, uuid_to_name)
+        if ser == "WFNumberSubstitutableState":
+            return _render_value(v.get("Value"), uuid_to_name)
+        if ser == "WFDictionaryFieldValue":
+            return _render_dict_field_value(v, uuid_to_name)
+        if v.get("Type") == "Variable" and isinstance(v.get("Variable"), dict):
+            return _render_text_token_attachment(v["Variable"], uuid_to_name)
+        # Unhandled object: emit a placeholder comment so the file still
+        # round-trips through `validate`. Strip "*/" defensively to avoid
+        # breaking the surrounding /* ... */ wrapper.
+        return f"/* unhandled: {json.dumps(_to_jsonable(v), sort_keys=True).replace('*/', '* /')} */ \"\""
+    if isinstance(v, list):
+        return "[" + ", ".join(_render_value(x, uuid_to_name) for x in v) + "]"
+    return f"\"{_escape_string(str(v))}\""
+
+
+def _render_conditional_head(params: dict, uuid_to_name: dict[str, str]) -> str:
+    lhs = _render_value(params.get("WFInput"), uuid_to_name)
+    rhs = _render_value(params.get("WFConditionalActionString"), uuid_to_name)
+    cond = params.get("WFCondition", 4)
+    op = {4: "==", 5: "!=", 99: "contains", 2: ">", 3: "<"}.get(cond, "==")
+    if op == "contains":
+        return f"{lhs} contains {rhs}"
+    return f"{lhs} {op} {rhs}"
+
+
+def _color_int_to_name(reg: dict, value: int) -> str | None:
+    for name, code in (reg.get("iconColors") or {}).items():
+        if code == value:
+            return name
+    return None
+
+
+_DEFAULT_INPUT_CLASSES = {
+    "WFAppStoreAppContentItem", "WFArticleContentItem", "WFContactContentItem",
+    "WFDateContentItem", "WFEmailAddressContentItem", "WFGenericFileContentItem",
+    "WFImageContentItem", "WFiTunesProductContentItem", "WFLocationContentItem",
+    "WFDCMapsLinkContentItem", "WFAVAssetContentItem", "WFPDFContentItem",
+    "WFPhoneNumberContentItem", "WFRichTextContentItem", "WFSafariWebPageContentItem",
+    "WFStringContentItem", "WFURLContentItem",
+}
+
+
+def _input_classes_to_token(classes: list[str]) -> str | None:
+    s = set(classes)
+    if s == _DEFAULT_INPUT_CLASSES:
+        return None
+    if not s:
+        return "none"
+    groups = [
+        ({"WFURLContentItem", "WFSafariWebPageContentItem"}, "url"),
+        ({"WFStringContentItem", "WFRichTextContentItem"}, "text"),
+        ({"WFImageContentItem"}, "image"),
+        ({"WFGenericFileContentItem", "WFPDFContentItem"}, "file"),
+        ({"WFAVAssetContentItem"}, "media"),
+        ({"WFContactContentItem"}, "contact"),
+        ({"WFLocationContentItem", "WFDCMapsLinkContentItem"}, "location"),
+        ({"WFDateContentItem"}, "date"),
+        ({"WFEmailAddressContentItem"}, "email"),
+        ({"WFPhoneNumberContentItem"}, "phone"),
+    ]
+    out: list[str] = []
+    consumed: set[str] = set()
+    for grp, tok in groups:
+        if grp.issubset(s):
+            out.append(tok)
+            consumed |= grp
+    if consumed != s:
+        return None
+    return ", ".join(out) if out else None
+
+
+def _no_input_to_token(behavior: dict) -> str | None:
+    name = behavior.get("Name")
+    if name == "WFWorkflowNoInputBehaviorContinueWithInput":
+        return "continue"
+    if name == "WFWorkflowNoInputBehaviorGetClipboard":
+        return "clipboard"
+    if name == "WFWorkflowNoInputBehaviorReturnToHomeScreen":
+        return "cancel"
+    if name == "WFWorkflowNoInputBehaviorAskForInput":
+        params = behavior.get("Parameters") or {}
+        cls = params.get("ItemClass")
+        m = {
+            "WFGenericFileContentItem": "files",
+            "WFImageContentItem": "images",
+            "WFAVAssetContentItem": "media",
+            "WFURLContentItem": "url",
+            "WFStringContentItem": "text",
+            "WFContactContentItem": "contact",
+            "WFDateContentItem": "date",
+            "WFNumberContentItem": "number",
+        }
+        if cls in m:
+            return f"ask {m[cls]}"
+        return "ask"
+    return None
+
+
+def _emit_action_call(action: dict, indent: int, id_to_name: dict[str, str], id_to_keymap: dict[str, dict[str, str]], uuid_to_name: dict[str, str]) -> str:
+    pad = "    " * indent
+    ident = action.get("WFWorkflowActionIdentifier") or ""
+    params = action.get("WFWorkflowActionParameters") or {}
+    display = id_to_name.get(ident, ident)
+    keymap = id_to_keymap.get(ident, {})
+    rendered: list[tuple[str, str]] = []
+    for k in sorted(params.keys()):
+        if k in ("UUID", "CustomOutputName", "GroupingIdentifier"):
+            continue
+        label = keymap.get(k, k)
+        rendered.append((label, _render_value(params[k], uuid_to_name)))
+    output_clause = ""
+    custom = params.get("CustomOutputName")
+    if isinstance(custom, str) and custom:
+        output_clause = f" -> {custom}"
+    if not rendered:
+        return f"{pad}{display}(){output_clause}\n"
+    args = ", ".join(f"{lbl}: {val}" for lbl, val in rendered)
+    return f"{pad}{display}({args}){output_clause}\n"
+
+
+def _emit_block(actions: list[dict], i: int, indent: int, id_to_name, id_to_keymap, uuid_to_name) -> tuple[str, int]:
+    out = ""
+    pad = "    " * indent
+    while i < len(actions):
+        a = actions[i]
+        ident = a.get("WFWorkflowActionIdentifier") or ""
+        params = a.get("WFWorkflowActionParameters") or {}
+        mode = params.get("WFControlFlowMode")
+
+        if ident == "is.workflow.actions.conditional":
+            if mode == 2 or mode == 1:
+                return out, i
+            i += 1
+            head = _render_conditional_head(params, uuid_to_name)
+            out += f"{pad}if {head} {{\n"
+            inner, i = _emit_block(actions, i, indent + 1, id_to_name, id_to_keymap, uuid_to_name)
+            out += inner
+            if i < len(actions):
+                nxt = actions[i]
+                if (nxt.get("WFWorkflowActionIdentifier") == "is.workflow.actions.conditional"
+                        and (nxt.get("WFWorkflowActionParameters") or {}).get("WFControlFlowMode") == 1):
+                    i += 1
+                    out += f"{pad}}} else {{\n"
+                    inner, i = _emit_block(actions, i, indent + 1, id_to_name, id_to_keymap, uuid_to_name)
+                    out += inner
+            if i < len(actions):
+                nxt = actions[i]
+                if (nxt.get("WFWorkflowActionIdentifier") == "is.workflow.actions.conditional"
+                        and (nxt.get("WFWorkflowActionParameters") or {}).get("WFControlFlowMode") == 2):
+                    i += 1
+            out += f"{pad}}}\n"
+            continue
+
+        if ident == "is.workflow.actions.repeat.count":
+            if mode == 2:
+                return out, i
+            i += 1
+            count = _render_value(params.get("WFRepeatCount"), uuid_to_name)
+            out += f"{pad}repeat {count} {{\n"
+            inner, i = _emit_block(actions, i, indent + 1, id_to_name, id_to_keymap, uuid_to_name)
+            out += inner
+            if i < len(actions):
+                nxt = actions[i]
+                if (nxt.get("WFWorkflowActionIdentifier") == "is.workflow.actions.repeat.count"
+                        and (nxt.get("WFWorkflowActionParameters") or {}).get("WFControlFlowMode") == 2):
+                    i += 1
+            out += f"{pad}}}\n"
+            continue
+
+        if ident == "is.workflow.actions.repeat.each":
+            if mode == 2:
+                return out, i
+            i += 1
+            coll = _render_value(params.get("WFInput"), uuid_to_name)
+            out += f"{pad}for item in {coll} {{\n"
+            inner, i = _emit_block(actions, i, indent + 1, id_to_name, id_to_keymap, uuid_to_name)
+            out += inner
+            if i < len(actions):
+                nxt = actions[i]
+                if (nxt.get("WFWorkflowActionIdentifier") == "is.workflow.actions.repeat.each"
+                        and (nxt.get("WFWorkflowActionParameters") or {}).get("WFControlFlowMode") == 2):
+                    i += 1
+            out += f"{pad}}}\n"
+            continue
+
+        if ident == "is.workflow.actions.choosefrommenu":
+            if mode == 2 or mode == 1:
+                return out, i
+            title = params.get("WFMenuPrompt") or ""
+            i += 1
+            out += f"{pad}menu \"{_escape_string(title)}\" {{\n"
+            while i < len(actions):
+                cur = actions[i]
+                if cur.get("WFWorkflowActionIdentifier") != "is.workflow.actions.choosefrommenu":
+                    break
+                cp = cur.get("WFWorkflowActionParameters") or {}
+                cm = cp.get("WFControlFlowMode")
+                if cm == 2:
+                    i += 1
+                    break
+                if cm == 1:
+                    label = cp.get("WFMenuItemTitle") or ""
+                    i += 1
+                    out += f"{'    ' * (indent + 1)}case \"{_escape_string(label)}\" {{\n"
+                    inner, i = _emit_block(actions, i, indent + 2, id_to_name, id_to_keymap, uuid_to_name)
+                    out += inner
+                    out += f"{'    ' * (indent + 1)}}}\n"
+                    continue
+                break
+            out += f"{pad}}}\n"
+            continue
+
+        if ident == "is.workflow.actions.setvariable":
+            var_name = params.get("WFVariableName") or "var"
+            value = _render_value(params.get("WFInput"), uuid_to_name)
+            out += f"{pad}var {var_name} = {value}\n"
+            i += 1
+            continue
+
+        if ident == "is.workflow.actions.comment":
+            text = params.get("WFCommentActionText") or ""
+            out += f"{pad}/* {text} */\n"
+            i += 1
+            continue
+
+        out += _emit_action_call(a, indent, id_to_name, id_to_keymap, uuid_to_name)
+        i += 1
+    return out, i
+
+
+def cmd_decompile(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    if not path.exists():
+        sys.exit(f"File not found: {path}")
+    data = path.read_bytes()
+    if data[:4] == _AEA_MAGIC:
+        sys.exit(
+            "This file is AEA-encrypted (signed by Apple). Decompilation requires\n"
+            "Apple's signing infrastructure and cannot run on Windows.\n"
+            "On a Mac with macOS 12+, run:\n"
+            f"    /usr/bin/shortcuts sign --mode anyone --input \"{path}\" --output unsigned.shortcut\n"
+            "Then decompile the unsigned file on Windows. See WINDOWS.md for details."
+        )
+    if data[:6] != _BPLIST_MAGIC and not data.lstrip().startswith(b"<?xml"):
+        sys.exit(f"File does not look like a binary plist or AEA archive: {path}")
+    try:
+        plist = plistlib.loads(data)
+    except Exception as e:
+        sys.exit(f"Failed to decode plist: {e}")
+    if not isinstance(plist, dict):
+        sys.exit("Plist root is not a dictionary; not a Shortcuts workflow file.")
+
+    reg = load_registry()
+    id_to_name, id_to_keymap = _build_reverse_maps(reg)
+
+    out = ""
+    name = plist.get("WFWorkflowName")
+    if isinstance(name, str) and name:
+        out += f"#name: {name}\n"
+    icon = plist.get("WFWorkflowIcon")
+    if isinstance(icon, dict):
+        glyph = icon.get("WFWorkflowIconGlyphNumber")
+        if isinstance(glyph, int):
+            out += f"#icon: {glyph}\n"
+        color = icon.get("WFWorkflowIconStartColor")
+        if isinstance(color, int):
+            cname = _color_int_to_name(reg, color)
+            out += f"#color: {cname or color}\n"
+    types = plist.get("WFWorkflowTypes")
+    if isinstance(types, list):
+        has = set(types)
+        if "NCWidget" not in has:
+            out += "#widget: false\n"
+        if "WatchKit" not in has:
+            out += "#watch: false\n"
+        if "QuickActionsService" in has:
+            out += "#quickaction: true\n"
+        if "ActionExtension" in has:
+            out += "#sharesheet: true\n"
+        if "MenuBar" in has:
+            out += "#menubar: true\n"
+    classes = plist.get("WFWorkflowInputContentItemClasses")
+    if isinstance(classes, list):
+        tok = _input_classes_to_token(classes)
+        if tok is not None:
+            out += f"#input: {tok}\n"
+    nib = plist.get("WFWorkflowNoInputBehavior")
+    if isinstance(nib, dict):
+        tok = _no_input_to_token(nib)
+        if tok:
+            out += f"#noinput: {tok}\n"
+    if out:
+        out += "\n"
+
+    actions = plist.get("WFWorkflowActions") or []
+    uuid_to_name: dict[str, str] = {}
+    for a in actions:
+        p = a.get("WFWorkflowActionParameters") or {}
+        u = p.get("UUID")
+        n = p.get("CustomOutputName")
+        if isinstance(u, str) and isinstance(n, str):
+            uuid_to_name[u] = n
+
+    body, _ = _emit_block(actions, 0, 0, id_to_name, id_to_keymap, uuid_to_name)
+    out += body
+
+    if args.output:
+        out_path = Path(args.output)
+    else:
+        out_path = path.with_suffix(".perspective")
+    out_path.write_text(out, encoding="utf-8")
+    print(f"Decompiled: {out_path}", file=sys.stderr)
+    print(
+        "Note: round-trips are lossy. Comments, blank lines, and original formatting are not recovered.",
+        file=sys.stderr,
+    )
     return 0
 
 
@@ -277,6 +712,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     p_inspect.add_argument("file", help="Path to .shortcut or .plist file")
     p_inspect.add_argument("--pretty", action="store_true", help="Pretty-print with indentation")
     p_inspect.set_defaults(func=cmd_inspect)
+
+    p_decompile = sub.add_parser("decompile", help="Decompile an unsigned .shortcut back to .perspective")
+    p_decompile.add_argument("file", help="Path to .shortcut file (must be unsigned, not AEA-encrypted)")
+    p_decompile.add_argument("-o", "--output", help="Output .perspective path (defaults to <name>.perspective)")
+    p_decompile.set_defaults(func=cmd_decompile)
 
     p_lint = sub.add_parser("lint", help="Lightweight syntax sanity check on a .perspective file")
     p_lint.add_argument("file", help="Path to .perspective file")

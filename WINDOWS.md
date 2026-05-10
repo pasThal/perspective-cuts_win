@@ -12,11 +12,12 @@ No WSL. No Homebrew. No emulation. No `#if os(macOS)` branches.
 
 ## What this fork does
 
-| Command            | Purpose                                                     |
-| ------------------ | ----------------------------------------------------------- |
-| `compile <file>`   | Compile `.perspective` → unsigned `.shortcut` (binary plist) |
-| `validate <file>`  | Parse + check action names without writing output           |
-| `actions [search]` | List built-in actions from `Resources/actions.json`         |
+| Command              | Purpose                                                       |
+| -------------------- | ------------------------------------------------------------- |
+| `compile <file>`     | Compile `.perspective` → unsigned `.shortcut` (binary plist)   |
+| `decompile <file>`   | Decompile an unsigned `.shortcut` → `.perspective` (text)      |
+| `validate <file>`    | Parse + check action names without writing output             |
+| `actions [search]`   | List built-in actions from `Resources/actions.json`           |
 
 ## What was removed (vs upstream)
 
@@ -52,6 +53,63 @@ Apple's `shortcuts sign` is the only way to produce an importable
 `.shortcut`; the keys are not public, so no third-party tool — on Windows
 or otherwise — can replace it.
 
+## Editing an iPhone-made shortcut
+
+Shortcuts you create or share from iOS are saved as **AEA-encrypted**
+`.shortcut` files. The wrapper is Apple's encrypted-archive format and
+cannot be opened on Windows — `decompile` will detect the magic bytes
+and refuse with a clear error.
+
+The round-trip is:
+
+```text
+   iPhone                   Mac (one-time unwrap)               Windows
+   ──────                   ──────────────────────              ─────────
+   Share → Save to Files    shortcuts sign --mode anyone        decompile
+   (AEA-signed.shortcut) ─► --input  signed.shortcut         ─► .perspective
+                            --output unsigned.shortcut          (edit freely)
+                                                                    │
+                                                                    ▼
+                                                                 compile
+                                                                    │
+                                                                    ▼
+   ◄─────────────────────── shortcuts sign ◄──────── unsigned.shortcut
+   AirDrop / iCloud         (re-sign on Mac)
+```
+
+The Mac step is the same one already required for *outbound* signing —
+you do it once on import, edit on Windows however many times you want,
+then sign once again on the way back out. Any Mac signed in to iCloud
+works (yours, a friend's, MacInCloud, etc.); both unwrap and resign
+take a couple of seconds each.
+
+```bash
+# On a Mac, import side
+/usr/bin/shortcuts sign --mode anyone \
+    --input  iphone-signed.shortcut \
+    --output unsigned.shortcut
+```
+
+```powershell
+# On Windows
+& $exe decompile unsigned.shortcut          # → unsigned.perspective
+# edit the .perspective file
+& $exe compile  unsigned.perspective         # → unsigned.shortcut
+```
+
+```bash
+# On a Mac, export side
+/usr/bin/shortcuts sign --mode anyone \
+    --input  unsigned.shortcut \
+    --output edited-signed.shortcut
+open edited-signed.shortcut
+```
+
+Round-trips are **lossy**: comments, blank lines, and any sugar the
+parser collapses won't come back. Action calls, control flow, magic
+variables, and metadata round-trip cleanly. Unknown actions are emitted
+with their raw `is.workflow.actions.*` or 3rd-party dotted identifier.
+
 ## Quick start (no Swift required)
 
 The Python helper covers authoring needs without a Swift install:
@@ -66,6 +124,9 @@ python .\windows\pcuts.py actions notification
 
 # Decode an existing .shortcut binary plist as JSON
 python .\windows\pcuts.py inspect SomeShortcut.shortcut --pretty
+
+# Decompile an unsigned .shortcut back to .perspective
+python .\windows\pcuts.py decompile unsigned.shortcut
 
 # Metadata + action-usage summary of a .perspective file
 python .\windows\pcuts.py summary Examples\morning-briefing.perspective
@@ -99,6 +160,9 @@ $exe = ".\.build\debug\perspective-cuts.exe"
 & $exe validate Examples\hello-world.perspective
 & $exe compile  Examples\hello-world.perspective
 # → writes hello-world.shortcut (unsigned)
+
+& $exe decompile hello-world.shortcut
+# → writes hello-world.perspective (round-trip; lossy, see below)
 ```
 
 ## Why GitHub Actions can't sign for you

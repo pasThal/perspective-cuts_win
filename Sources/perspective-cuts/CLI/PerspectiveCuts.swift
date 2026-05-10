@@ -20,7 +20,7 @@ struct PerspectiveCuts: ParsableCommand {
         commandName: "perspective",
         abstract: "Perspective Cuts — A text-based Apple Shortcuts compiler (Windows fork)",
         version: "0.1.0-win",
-        subcommands: [Compile.self, Validate.self, Actions.self]
+        subcommands: [Compile.self, Decompile.self, Validate.self, Actions.self]
     )
 }
 
@@ -67,6 +67,62 @@ struct Compile: ParsableCommand {
             throw ValidationError("File not found: \(path)")
         }
         return try String(contentsOf: url, encoding: .utf8)
+    }
+}
+
+// MARK: - Decompile
+
+struct Decompile: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Decompile a .shortcut binary plist back to .perspective syntax"
+    )
+
+    @Argument(help: "The .shortcut file to decompile (must be unsigned — see WINDOWS.md for the AEA-unwrap workflow)")
+    var file: String
+
+    @Option(name: .shortAndLong, help: "Output path for the .perspective file (defaults to <name>.perspective)")
+    var output: String?
+
+    func run() throws {
+        let url = URL(fileURLWithPath: file)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw ValidationError("File not found: \(file)")
+        }
+        let data = try Data(contentsOf: url)
+        switch Decompiler.detectFormat(data: data) {
+        case .aeaSigned:
+            throw ValidationError(
+                "This file is AEA-encrypted (signed by Apple). Decompilation requires Apple's signing infrastructure and cannot run on Windows.\n" +
+                "On a Mac with macOS 12+, run:\n" +
+                "    /usr/bin/shortcuts sign --mode anyone --input \(file) --output unsigned.shortcut\n" +
+                "Then decompile the unsigned file on Windows. See WINDOWS.md for details."
+            )
+        case .unknown:
+            throw ValidationError("File does not look like a binary plist or AEA archive: \(file)")
+        case .binaryPlist, .xmlPlist:
+            break
+        }
+
+        let plistObj: Any
+        do {
+            plistObj = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+        } catch {
+            throw ValidationError("Failed to decode plist: \(error)")
+        }
+        guard let plist = plistObj as? [String: Any] else {
+            throw ValidationError("Plist root is not a dictionary; not a Shortcuts workflow file.")
+        }
+
+        let registry = try ActionRegistry.load()
+        let source = try Decompiler(registry: registry).decompile(plist: plist)
+
+        let baseName = url.deletingPathExtension().lastPathComponent
+        let outputPath = output ?? "\(baseName).perspective"
+        let outputURL = URL(fileURLWithPath: outputPath)
+        try source.write(to: outputURL, atomically: true, encoding: .utf8)
+
+        FileHandle.standardError.write(Data("Decompiled: \(outputURL.path)\n".utf8))
+        FileHandle.standardError.write(Data("Note: round-trips are lossy. Comments, blank lines, and original formatting are not recovered.\n".utf8))
     }
 }
 
