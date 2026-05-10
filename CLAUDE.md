@@ -35,6 +35,16 @@ on any platform Swift supports.
   problem.** The only legitimate "needs a Mac" answer is the final
   `shortcuts sign` step, because Apple's signing keys are not public.
   Everything else must work on Windows.
+- **Do not suggest GitHub Actions (or any other hosted CI) for signing
+  shortcuts.** This was tried — see commit history. Apple's
+  `/usr/bin/shortcuts sign` requires the executing user to be signed
+  into iCloud on the running Mac, even with `--mode anyone`. The CLI
+  fails with `Error: In order to do this, you must be signed into iCloud.`
+  on hosted runners. The only CI path that works is a **self-hosted
+  runner on a Mac that's already signed into iCloud** — recommend that
+  explicitly if the user has access to such a Mac, otherwise the
+  practical options are MacInCloud-style rental or borrowing a Mac
+  briefly.
 - **Stay inside this folder**
   (`C:\Users\lgreg\OneDrive\Projects\Personal\PerspectiveCuts_Windows`).
   Do not read, write, or reference files elsewhere on disk.

@@ -101,6 +101,29 @@ $exe = ".\.build\debug\perspective-cuts.exe"
 # → writes hello-world.shortcut (unsigned)
 ```
 
+## Why GitHub Actions can't sign for you
+
+A reasonable first instinct: "GitHub gives me free macOS runners — let
+them sign." This does not work. Apple's `shortcuts sign` requires the
+executing user to be **signed into iCloud on that Mac**, even with
+`--mode anyone`. The CLI checks CloudKit for an active session before
+producing a signature; hosted runners are ephemeral and have no Apple
+ID. Verified empirically — `shortcuts sign` exits with
+`Error: In order to do this, you must be signed into iCloud.` on a
+fresh `macos-15` runner.
+
+There is no public flag, environment variable, or workaround that
+disables the iCloud check. The realistic non-Mac-owner paths are:
+
+- **Borrow a Mac briefly** — Apple Store demo machine, library, friend.
+  Sign in to iCloud, run the command, sign out. Takes under a minute.
+- **Rent a cloud Mac** — MacInCloud, MacStadium, Scaleway. Sign in to
+  iCloud once, then SSH/RDP in to sign files. ~$1–3/hour.
+- **Self-hosted GitHub Actions runner on a Mac you control** — if you
+  have any Mac that stays signed in to iCloud (yours, a friend's
+  spare), register it as a self-hosted runner; the iCloud session
+  persists. This is the only way a GitHub Actions workflow can sign.
+
 ## Signing on a Mac
 
 Once you have an unsigned `.shortcut`:
