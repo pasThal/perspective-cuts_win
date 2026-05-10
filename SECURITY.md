@@ -1,5 +1,8 @@
 # Security Policy
 
+> Originally created by **Taylor Arndt** — https://github.com/taylorarndt/perspective-cuts
+> Windows fork: https://github.com/pasThal/perspective-cuts_win
+
 ## Reporting a Vulnerability
 
 If you find a security vulnerability in Perspective Cuts, please report it responsibly. Do not open a public issue.

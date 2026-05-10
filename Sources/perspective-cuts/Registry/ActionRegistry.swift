@@ -1,7 +1,8 @@
+// Perspective Cuts — Windows fork.
+// Originally created by Taylor Arndt — https://github.com/taylorarndt/perspective-cuts
+// Windows fork: https://github.com/pasThal/perspective-cuts_win
+
 import Foundation
-#if canImport(Darwin)
-import Darwin
-#endif
 
 struct ActionParameter: Sendable {
     let type: String
@@ -40,30 +41,23 @@ struct ActionRegistry: Sendable {
             // SwiftPM resource bundle when built from source.
             urls.append(Bundle.module.url(forResource: "actions", withExtension: "json"))
 
-            // Use _NSGetExecutablePath + realpath to find the true binary location.
-            // CommandLine.arguments[0] is often a bare name like "perspective-cuts" when
-            // run from PATH, which resolves against CWD instead of the actual binary.
+            // Resolve the actual binary directory. On Windows, Bundle.main
+            // points at the .exe location; CommandLine.arguments[0] is the
+            // fallback if Bundle.main isn't populated.
             let execDir: URL = {
-                #if canImport(Darwin)
-                var bufsize: UInt32 = 0
-                _NSGetExecutablePath(nil, &bufsize)
-                var buf = [CChar](repeating: 0, count: Int(bufsize))
-                _NSGetExecutablePath(&buf, &bufsize)
-                var resolved = [CChar](repeating: 0, count: Int(PATH_MAX))
-                if realpath(&buf, &resolved) != nil {
-                    return URL(fileURLWithPath: String(cString: resolved)).deletingLastPathComponent()
+                if let bundleExec = Bundle.main.executableURL {
+                    return bundleExec.deletingLastPathComponent()
                 }
-                #endif
                 return URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
             }()
 
             // 1. Next to executable
             urls.append(execDir.appendingPathComponent("actions.json"))
 
-            // 2. Homebrew Cellar layout: <prefix>/bin/perspective-cuts -> <prefix>/Resources/actions.json
-            urls.append(execDir.deletingLastPathComponent().appendingPathComponent("Resources/actions.json"))
+            // 2. Resources subfolder next to the binary (zip-distribution layout)
+            urls.append(execDir.appendingPathComponent("Resources/actions.json"))
 
-            // 3. SPM resource bundle (swift run in development)
+            // 3. SPM resource bundle (swift run / swift build in development)
             urls.append(execDir.appendingPathComponent("perspective-cuts_perspective-cuts.bundle/actions.json"))
 
             // 4. Bundle.main fallback

@@ -1,3 +1,13 @@
+// Perspective Cuts — Windows fork.
+// Originally created by Taylor Arndt — https://github.com/taylorarndt/perspective-cuts
+// Windows fork: https://github.com/pasThal/perspective-cuts_win
+//
+// On macOS the upstream Compiler also consulted Apple's ToolKit SQLite DB
+// (~/Library/Shortcuts/ToolKit/Tools-prod-*.sqlite) to discover parameter
+// types for 3rd-party App Intent actions. That DB does not exist on
+// Windows, so this fork emits 3rd-party action parameters as primitives.
+// Built-in actions defined in Resources/actions.json work identically.
+
 import Foundation
 
 struct CompilerError: Error, CustomStringConvertible {
@@ -14,11 +24,9 @@ struct CompilerError: Error, CustomStringConvertible {
 
 struct Compiler: Sendable {
     let registry: ActionRegistry
-    let toolKitReader: ToolKitReader?
 
-    init(registry: ActionRegistry, toolKitReader: ToolKitReader? = nil) {
+    init(registry: ActionRegistry) {
         self.registry = registry
-        self.toolKitReader = toolKitReader
     }
 
     // Track output name -> UUID mapping so variable references use ActionOutput
@@ -127,9 +135,12 @@ struct Compiler: Sendable {
                     throw CompilerError(message: msg, location: location)
                 }
 
-                // For 3rd-party actions, look up parameter types from the ToolKit DB
-                let toolKitParams: [String: ToolKitParameterDetail]? = isThirdParty
-                    ? toolKitReader?.getParameterInfo(actionIdentifier: name) : nil
+                // 3rd-party action type info would normally come from Apple's
+                // ToolKit SQLite DB (~/Library/Shortcuts/ToolKit/...), which
+                // doesn't exist on Windows. We always treat 3rd-party params
+                // as primitives here — that matches the upstream fallback
+                // when an action isn't registered in the DB. Apps that need
+                // dynamic-entity wrapping require macOS to compile correctly.
 
                 var params: [String: Any] = [:]
                 let uuid = UUID().uuidString
@@ -143,24 +154,8 @@ struct Compiler: Sendable {
                         let resolvedValue: Any
 
                         if isThirdParty {
-                            // 3rd-party App Intent action — use ToolKit type info
-                            let tkParam = toolKitParams?[label]
-                            if tkParam?.isDynamicEntity == true || tkParam?.typeKind == 2 {
-                                // Dynamic entity: wrap as { value, title, subtitle }
-                                let plainVal = try expressionToPlainValue(value, outputMap: outputMap)
-                                let strVal = "\(plainVal)"
-                                resolvedValue = [
-                                    "value": strVal,
-                                    "title": ["key": strVal],
-                                    "subtitle": ["key": strVal]
-                                ] as [String: Any]
-                            } else if tkParam?.typeKind == 3 || tkParam?.typeKind == 4 {
-                                // Static enum: use plain value
-                                resolvedValue = try expressionToPlainValue(value, outputMap: outputMap)
-                            } else {
-                                // Primitives (string, int, bool, etc.): use plain values
-                                resolvedValue = try expressionToPlainValue(value, outputMap: outputMap)
-                            }
+                            // 3rd-party App Intent action — emit param values as primitives.
+                            resolvedValue = try expressionToPlainValue(value, outputMap: outputMap)
                         } else {
                             // Built-in action — use ActionRegistry parameter definitions
                             let paramDef: ActionParameter? = def.flatMap { d in

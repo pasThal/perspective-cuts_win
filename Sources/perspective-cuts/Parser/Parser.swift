@@ -1,3 +1,7 @@
+// Perspective Cuts — Windows fork.
+// Originally created by Taylor Arndt — https://github.com/taylorarndt/perspective-cuts
+// Windows fork: https://github.com/pasThal/perspective-cuts_win
+
 import Foundation
 
 struct ParserError: Error, CustomStringConvertible {

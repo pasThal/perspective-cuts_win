@@ -1,5 +1,8 @@
 # Perspective Language Reference
 
+> Originally created by **Taylor Arndt** — https://github.com/taylorarndt/perspective-cuts
+> Windows fork: https://github.com/pasThal/perspective-cuts_win
+
 Perspective is a text-based language for writing Apple Shortcuts. You write code, you compile it, and you get a shortcut you can import and run. No dragging blocks around. No clicking through menus. Just text.
 
 I created this because I wanted an easy and accessible way to create shortcuts through code. The Shortcuts app is visual. It is drag and drop. That does not work for everyone. I wanted to write shortcuts the same way I write Swift code. In a text editor. With a compiler that handles the rest.

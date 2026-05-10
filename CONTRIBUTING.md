@@ -1,5 +1,8 @@
 # Contributing to Perspective Cuts
 
+> Originally created by **Taylor Arndt** — https://github.com/taylorarndt/perspective-cuts
+> Windows fork: https://github.com/pasThal/perspective-cuts_win
+
 This is a highly experimental project. I appreciate contributions but want to set expectations.
 
 ## Before You Start
