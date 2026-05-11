@@ -1,0 +1,308 @@
+#name: SmartMover
+#icon: cube
+#color: orange
+
+// SmartMover by pasthal
+// Uses UpdateKit by Rangsey - https://routinehub.co/shortcut/12947/
+
+// Conversion notes:
+// - "has any value" rendered as != ""
+// - "<= 0" rendered as == 0  (Count is non-negative)
+// - "Repeat Index" must be a named counter we maintain ourselves;
+//   the Shortcuts magic var "Repeat Index" has a space and is not
+//   reachable from this grammar, so we increment a Counter variable.
+// - "Filter Dictionary" uses the registered filter() action; sort/order
+//   are plain-string enums.
+
+number(value: 0) -> zero
+number(value: 1) -> one
+
+getDeviceDetail(detail: "Device Name") -> deviceDetails
+if deviceDetails != "" {
+    getFile(SelectMultiple: false) -> shortcutsFolder
+    if shortcutsFolder != "" {
+        setVariable(name: "needFolder", input: zero)
+    } else {
+        setVariable(name: "needFolder", input: one)
+    }
+
+    if needFolder == 0 {
+        getFile(SelectMultiple: false) -> dataFile
+        setVariable(name: "FileText", input: dataFile)
+        if FileText != "" {
+            getDictionary(input: FileText) -> parsedDict
+            setVariable(name: "MainDictionary", input: parsedDict)
+        } else {
+            alert(
+                message: "SmartMover needs to create a data file before first use. This file stores your packing list. Proceed?",
+                showCancel: true
+            )
+            text(text: "{}") -> emptyJson
+            setItemName(input: emptyJson, name: "SmartMover_Data.json") -> renamed
+            saveFile(input: renamed, path: "/Shortcuts/", overwrite: true) -> savedFile
+            getDictionary(input: savedFile) -> seededDict
+            setVariable(name: "MainDictionary", input: seededDict)
+        }
+    } else {
+        alert(
+            message: "SmartMover needs to create a data file before first use. This file stores your packing list. Proceed?",
+            showCancel: true
+        )
+        if needFolder == 1 {
+            createFolder(path: "/Shortcuts/")
+            setVariable(name: "needFolder", input: zero)
+        }
+        text(text: "{}") -> emptyJson2
+        setItemName(input: emptyJson2, name: "SmartMover_Data.json") -> renamed2
+        saveFile(input: renamed2, path: "/Shortcuts/", overwrite: true) -> savedFile2
+        getDictionary(input: savedFile2) -> seededDict2
+        setVariable(name: "MainDictionary", input: seededDict2)
+    }
+
+    getFile(SelectMultiple: false) -> dataFileAgain
+    getDictionary(input: dataFileAgain) -> mainDictReload
+    setVariable(name: "MainDictionary", input: mainDictReload)
+
+    getDictionaryItems(input: MainDictionary, valueType: "All Keys") -> AllKeys
+    count(Input: AllKeys, type: "Items") -> Count
+}
+
+menu "Welcome!" {
+    case "Whats in the box":
+        if Count == 0 {
+            alert(message: "No boxes added yet!")
+            runShortcut(name: "SmartMover 4")
+            exitShortcut()
+        } else {
+            scanBarcode() -> scanned
+            setVariable(name: "ScannedBox", input: scanned)
+            vibrate()
+            setVariable(name: "BoxKeys", input: AllKeys)
+            text(text: "") -> emptyText
+            setVariable(name: "FoundBoxKey", input: emptyText)
+            for key in BoxKeys {
+                setVariable(name: "RepeatItemText", input: key)
+                splitText(text: RepeatItemText, separator: "Custom", customSeparator: "(") -> parts
+                getItemFromList(input: parts, specifier: "First Item") -> firstPart
+                if firstPart contains ScannedBox {
+                    setVariable(name: "FoundBoxKey", input: key)
+                }
+            }
+            // No "not contains" in the DSL; invert branches instead.
+            if FoundBoxKey contains ScannedBox {
+                getDictionaryValue(input: MainDictionary, key: FoundBoxKey) -> BoxData
+                getDictionaryValue(input: BoxData, key: "room") -> room
+                getDictionaryValue(input: BoxData, key: "items") -> itemsRaw
+                splitText(text: itemsRaw, separator: "New Lines") -> itemsList
+                chooseFromList(input: itemsList, prompt: "\(FoundBoxKey)") -> picked
+                if picked != "" {
+                    runShortcut(name: "SmartMover 4")
+                }
+            } else {
+                alert(message: "\(ScannedBox) hasn't been added yet!")
+                runShortcut(name: "SmartMover 4")
+                exitShortcut()
+            }
+        }
+
+    case "View all boxes":
+        if Count == 0 {
+            alert(message: "Try adding a box first!")
+            runShortcut(name: "SmartMover 4")
+            exitShortcut()
+        } else {
+            filter(input: AllKeys, sortBy: "Name", order: "A to Z", limitEnabled: false) -> sortedKeys
+            chooseFromList(input: sortedKeys, prompt: "Pick a box") -> BoxID
+            getDictionaryValue(input: MainDictionary, key: BoxID) -> BoxData2
+            getDictionaryValue(input: BoxData2, key: "room") -> room2
+            getDictionaryValue(input: BoxData2, key: "items") -> itemsRaw2
+            splitText(text: itemsRaw2, separator: "New Lines") -> itemsList2
+            chooseFromList(input: itemsList2, prompt: "\(BoxID) (\(room2))") -> picked2
+            if picked2 != "" {
+                runShortcut(name: "SmartMover 4")
+            }
+        }
+
+    case "Manage items":
+        if Count == 0 {
+            alert(message: "Try adding a box first!")
+            runShortcut(name: "SmartMover 4")
+            exitShortcut()
+        } else {
+            filter(input: AllKeys, sortBy: "Name", order: "A to Z", limitEnabled: false) -> sortedKeys3
+            chooseFromList(input: sortedKeys3, prompt: "Pick a box") -> BoxID3
+            getDictionaryValue(input: MainDictionary, key: BoxID3) -> BoxData3
+            getDictionaryValue(input: BoxData3, key: "items") -> ItemsText
+            menu "Add or Remove Item?" {
+                case "Add items":
+                    setVariable(name: "OldItemsText", input: ItemsText)
+                    ask(prompt: "Items to add? (one per line)") -> NewItem
+                    text(text: "\(OldItemsText)\n\(NewItem)") -> mergedItems
+                    setVariable(name: "ItemsText", input: mergedItems)
+                    setDictionaryValue(input: BoxData3, key: "items", value: ItemsText) -> updatedBox
+                    setDictionaryValue(input: MainDictionary, key: BoxID3, value: updatedBox) -> updatedMain
+                    setVariable(name: "MainDictionary", input: updatedMain)
+                    saveFile(input: MainDictionary, path: "/Shortcuts/", overwrite: true)
+
+                case "Remove item":
+                    splitText(text: ItemsText, separator: "New Lines") -> itemTokens
+                    chooseFromList(input: itemTokens, prompt: "Item to remove") -> toRemove
+                    replaceText(input: ItemsText, find: toRemove, replace: "") -> stripped
+                    splitText(text: stripped, separator: "New Lines") -> reLines
+                    combineText(text: reLines, separator: "New Lines") -> rejoined
+                    setVariable(name: "ItemsText", input: rejoined)
+                    setDictionaryValue(input: BoxData3, key: "items", value: ItemsText) -> updatedBoxR
+                    setDictionaryValue(input: MainDictionary, key: BoxID3, value: updatedBoxR) -> updatedMainR
+                    setVariable(name: "MainDictionary", input: updatedMainR)
+                    saveFile(input: MainDictionary, path: "/Shortcuts/", overwrite: true)
+            }
+            runShortcut(name: "SmartMover 4")
+        }
+
+    case "Manage boxes":
+        menu "Add or Remove Box?" {
+            case "Add box":
+                scanBarcode() -> newCode
+                setVariable(name: "BoxID", input: newCode)
+                ask(prompt: "Room?") -> Room
+                text(text: "\(BoxID) (\(Room))") -> BoxKey
+                ask(prompt: "Priority?") -> Priority
+                ask(prompt: "Items to include here? (one per line)") -> RawItems
+                splitText(text: RawItems, separator: "New Lines") -> ItemsList
+                dictionary(items: {
+                    "room": "\(Room)",
+                    "priority": "\(Priority)"
+                }) -> baseDict
+                setDictionaryValue(input: baseDict, key: "items", value: ItemsList) -> NewBoxDictionary
+                setDictionaryValue(input: MainDictionary, key: BoxKey, value: NewBoxDictionary) -> updatedMainAdd
+                setVariable(name: "MainDictionary", input: updatedMainAdd)
+                saveFile(input: MainDictionary, path: "/Shortcuts/", overwrite: true)
+
+            case "Remove box":
+                if Count == 0 {
+                    alert(message: "There are no boxes to remove! Try adding one!")
+                    runShortcut(name: "SmartMover 4")
+                    exitShortcut()
+                } else {
+                    filter(input: AllKeys, sortBy: "Name", order: "A to Z", limitEnabled: false) -> sortedKeysRm
+                    chooseFromList(input: sortedKeysRm, prompt: "Pick a box to remove") -> selected
+                    alert(message: "Are you SURE you want to remove: \(selected)?", showCancel: true)
+                    text(text: "{}") -> empty
+                    getDictionary(input: empty) -> RebuiltDictionary
+                    for k in AllKeys {
+                        if k == selected {
+                            nothing()
+                        } else {
+                            getDictionaryValue(input: MainDictionary, key: k) -> CurrentBoxData
+                            setDictionaryValue(input: RebuiltDictionary, key: k, value: CurrentBoxData) -> rebuiltStep
+                            setVariable(name: "RebuiltDictionary", input: rebuiltStep)
+                        }
+                    }
+                    setVariable(name: "MainDictionary", input: RebuiltDictionary)
+                    saveFile(input: MainDictionary, path: "/Shortcuts/", overwrite: true)
+                }
+        }
+        runShortcut(name: "SmartMover 4")
+
+    case "Generate labels":
+        text(text: "Welcome to the label maker! You can generate a cut/tape sheet of BOX-XXX format labels.") -> intro1
+        text(text: "You can generate up to 60. More than that returns you to the main menu. Your device may pause briefly when generating. Please hold.") -> intro2
+        alert(message: "\(intro1)")
+        alert(message: "\(intro2)")
+        ask(prompt: "How many labels would you like?") -> labelCount
+        if labelCount > 60 {
+            alert(message: "Max of 60 labels.")
+            runShortcut(name: "SmartMover 4")
+            exitShortcut()
+        }
+
+        text(text: "<!doctype html><html><head><meta charset=\"utf-8\"><style>@page { size: Letter portrait; margin: 0.15in; } body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif; } table { width: 100%; border-collapse: collapse; } td { width: 25%; padding: 6px; text-align: center; vertical-align: top; } .label { font-size: 14px; margin-top: 4px; }</style></head><body><table><tr>") -> HTMLStart
+
+        // Explicit counter — Shortcuts' "Repeat Index" magic var has a
+        // space in its name and isn't reachable from this grammar.
+        setVariable(name: "Counter", input: zero)
+
+        repeat labelCount {
+            math(input: Counter, operand: 1, operation: "+") -> nextCounter
+            setVariable(name: "Counter", input: nextCounter)
+
+            if Counter < 10 {
+                text(text: "BOX-00\(Counter)") -> tmpIdSmall
+                setVariable(name: "boxLabel", input: tmpIdSmall)
+            } else {
+                text(text: "BOX-0\(Counter)") -> tmpIdBig
+                setVariable(name: "boxLabel", input: tmpIdBig)
+            }
+
+            generateQRCode(text: boxLabel) -> QRCode
+            resizeImage(input: QRCode, width: 260, height: 260) -> ResizedImage
+            base64Encode(input: ResizedImage, mode: "Encode") -> Base64
+
+            text(text: "<td><img src=\"data:image/png;base64,\(Base64)\"><div class=\"label\">\(boxLabel)</div></td>") -> cardCell
+            appendVariable(name: "Cards")
+
+            math(input: Counter, operand: 4, operation: "Modulo (÷)") -> mod4
+            if mod4 == 0 {
+                text(text: "</tr><tr>") -> rowBreak
+                appendVariable(name: "Cards")
+            }
+        }
+
+        combineText(text: Cards, separator: "New Lines") -> CardHTML
+        text(text: "\(HTMLStart)\(CardHTML)</tr></table></body></html>") -> finalHTML
+        richTextFromHTML(input: finalHTML) -> richText
+        makePDF(input: richText) -> labelPDF
+        saveFile(input: labelPDF, path: "/Shortcuts/", overwrite: true) -> savedPDF
+
+        menu "Open sheet?" {
+            case "Yes":
+                openIn(input: savedPDF, askWhenRun: false)
+            case "No, return to menu":
+                runShortcut(name: "SmartMover")
+                exitShortcut()
+        }
+
+    case "About / Check Updates":
+        alert(
+            message: "SmartMover 1.75 by pasthal. I made this to make moving smarter.",
+            title: "About SmartMover"
+        )
+        menu "Check for updates?" {
+            case "Yes":
+                // UpdateKit by @Rangsey
+                if Autoupdate != "" {
+                    dictionary(items: {
+                        "ID": 25415,
+                        "Version": 1.75
+                    }) -> updateInfo
+                    getIPAddress() -> CurrentIP
+                    if CurrentIP != "" {
+                        getDictionaryValue(input: updateInfo, key: "ID") -> ID
+                        downloadURL(url: "https://routinehub.co/api/v1/shortcuts/\(ID)/versions/latest") -> ShortcutPage
+                        getDictionaryValue(input: ShortcutPage, key: "Version") -> remoteVersion
+                        getDictionaryValue(input: updateInfo, key: "Version") -> localVersion
+                        if remoteVersion > localVersion {
+                            getDictionaryValue(input: ShortcutPage, key: "Release Notes") -> notes
+                            text(text: "Latest Release Notes. Version \(remoteVersion) - \(notes). Click OK to install.") -> updateMsg
+                            alert(message: "\(updateMsg)", showCancel: true)
+                            openURL(url: "https://routinehub.co/download/58282/")
+                        } else {
+                            getDictionaryValue(input: ShortcutPage, key: "Release Notes") -> notes2
+                            text(text: "Release Notes. Version \(remoteVersion) - \(notes2)") -> latestMsg
+                            alert(message: "You have the latest version.")
+                            alert(message: "\(latestMsg)")
+                            runShortcut(name: "SmartMover 4")
+                            exitShortcut()
+                        }
+                    }
+                }
+
+            case "No":
+                vibrate()
+                runShortcut(name: "SmartMover 4")
+                exitShortcut()
+        }
+
+    case "EXIT":
+        exitShortcut()
+}

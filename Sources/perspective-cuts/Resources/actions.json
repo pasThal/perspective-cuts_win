@@ -724,6 +724,148 @@
       "description": "Wait for user to return to Shortcuts",
       "parameters": {}
     },
+    "math": {
+      "identifier": "is.workflow.actions.math",
+      "description": "Perform an arithmetic operation between an input number and an operand",
+      "parameters": {
+        "input": {
+          "type": "variable",
+          "required": true,
+          "key": "WFInput"
+        },
+        "operand": {
+          "type": "number",
+          "required": true,
+          "key": "WFMathOperand"
+        },
+        "operation": {
+          "type": "enum",
+          "required": true,
+          "key": "WFMathOperation"
+        }
+      }
+    },
+    "resizeImage": {
+      "identifier": "is.workflow.actions.image.resize",
+      "description": "Resize an image to a specific width and height",
+      "parameters": {
+        "input": {
+          "type": "variable",
+          "required": true,
+          "key": "WFInput"
+        },
+        "width": {
+          "type": "number",
+          "required": true,
+          "key": "WFImageResizeWidth"
+        },
+        "height": {
+          "type": "number",
+          "required": false,
+          "key": "WFImageResizeHeight"
+        }
+      }
+    },
+    "makePDF": {
+      "identifier": "is.workflow.actions.makepdf",
+      "description": "Make a PDF from rich text or images",
+      "parameters": {
+        "input": {
+          "type": "variable",
+          "required": true,
+          "key": "WFInput"
+        },
+        "includeMargin": {
+          "type": "boolean",
+          "required": false,
+          "key": "WFMakePDFIncludeMargin"
+        }
+      }
+    },
+    "generateQRCode": {
+      "identifier": "is.workflow.actions.generatebarcode",
+      "description": "Generate a QR or barcode from text",
+      "parameters": {
+        "text": {
+          "type": "string",
+          "required": true,
+          "key": "WFText"
+        },
+        "errorCorrection": {
+          "type": "enum",
+          "required": false,
+          "key": "WFQRErrorCorrection"
+        }
+      }
+    },
+    "openIn": {
+      "identifier": "is.workflow.actions.openin",
+      "description": "Open a file in the default app for its type",
+      "parameters": {
+        "input": {
+          "type": "variable",
+          "required": true,
+          "key": "WFInput"
+        },
+        "askWhenRun": {
+          "type": "boolean",
+          "required": false,
+          "key": "WFOpenInAskWhenRun"
+        }
+      }
+    },
+    "filter": {
+      "identifier": "is.workflow.actions.filter.files",
+      "description": "Filter and sort a list, dictionary, or file collection",
+      "parameters": {
+        "input": {
+          "type": "variable",
+          "required": true,
+          "key": "WFContentItemInputParameter"
+        },
+        "sortBy": {
+          "type": "enum",
+          "required": false,
+          "key": "WFContentItemSortProperty"
+        },
+        "order": {
+          "type": "enum",
+          "required": false,
+          "key": "WFContentItemSortOrder"
+        },
+        "limitEnabled": {
+          "type": "boolean",
+          "required": false,
+          "key": "WFContentItemLimitEnabled"
+        },
+        "limit": {
+          "type": "number",
+          "required": false,
+          "key": "WFContentItemLimitNumber"
+        }
+      }
+    },
+    "getDictionaryItems": {
+      "identifier": "is.workflow.actions.getvalueforkey",
+      "description": "Get all keys, all values, or one value from a dictionary",
+      "parameters": {
+        "input": {
+          "type": "variable",
+          "required": true,
+          "key": "WFInput"
+        },
+        "valueType": {
+          "type": "enum",
+          "required": false,
+          "key": "WFGetDictionaryValueType"
+        },
+        "key": {
+          "type": "string",
+          "required": false,
+          "key": "WFDictionaryKey"
+        }
+      }
+    },
     "getCurrentDate": {
       "identifier": "is.workflow.actions.date",
       "description": "Get the current date and time",
